@@ -291,9 +291,7 @@ def _check_updates():
 def _apply_debian_updates():
     preview = _apt_simulation()
     package_names = [
-        item["name"] for item in preview["updates"]
-        if item["name"] not in LMS_PACKAGES
-        and _APT_PACKAGE_RE.fullmatch(item["name"])
+        item["name"] for item in preview["updates"] + preview["lms_package_updates"]
     ]
     if not package_names:
         return {
@@ -303,19 +301,21 @@ def _apply_debian_updates():
             "reboot_required": os.path.exists("/var/run/reboot-required"),
         }
 
-    _set_state(phase="debian-install", message=f"Installing {len(package_names)} Debian package update(s).")
+    _set_state(
+        phase="debian-install",
+        message=f"Running safe APT upgrade for {len(package_names)} available package update(s).",
+    )
     result = _run(
         [
             "apt-get", "-y", "--no-install-recommends", "--no-remove",
-            "--only-upgrade", "-o", "DPkg::Lock::Timeout=60", "install",
-            *package_names,
+            "-o", "DPkg::Lock::Timeout=60", "upgrade",
         ],
         timeout=1800,
     )
     if result.returncode != 0:
         raise UpdateError("Debian package update failed: " + (result.stderr or result.stdout)[-2500:])
     return {
-        "message": f"Updated {len(package_names)} Debian package(s).",
+        "message": f"APT upgrade finished; {len(package_names)} package update(s) were available.",
         "updated": package_names,
         "held_back": preview["held_back"],
         "reboot_required": os.path.exists("/var/run/reboot-required"),
@@ -374,24 +374,9 @@ def _apply_lms_core_update():
         None,
     )
     if apt_candidate and _debian_version_greater(apt_candidate["available"], installed):
-        _set_state(phase="lms-install", message=f"Installing LMS {apt_candidate['available']} from APT.")
-        install = _run(
-            [
-                "apt-get", "-y", "--no-install-recommends", "--no-remove",
-                "--only-upgrade", "-o", "DPkg::Lock::Timeout=60", "install", package,
-            ],
-            timeout=1800,
+        raise UpdateError(
+            "The LMS package is managed by APT; use Debian package updates to install it safely."
         )
-        if install.returncode != 0:
-            raise UpdateError("LMS APT update failed: " + (install.stderr or install.stdout)[-2500:])
-        service = "lyrionmusicserver" if package == "lyrionmusicserver" else "logitechmediaserver"
-        restart = _run(["systemctl", "restart", service], timeout=60)
-        if restart.returncode != 0:
-            raise UpdateError("LMS was updated, but its service restart failed: " + (restart.stderr or restart.stdout)[-1500:])
-        return {
-            "message": f"LMS {apt_candidate['available']} installed successfully from APT.",
-            "installed": apt_candidate["available"],
-        }
 
     cached = _cached_lms_package(package, installed)
     if not cached:
