@@ -128,6 +128,7 @@
   <div class="card p-4 mb-4">
     <h5>&#128259; {{ t("settings.update_title") }}</h5>
     <p class="text-muted small">{{ t("settings.update_desc") }}</p>
+    <div class="alert alert-warning py-2 small" role="alert">{{ t("settings.update_power_warning") }}</div>
     <div class="row g-2 mb-3">
       <div class="col-md-6">
         <label class="form-label small">{{ t("settings.token_label") }}</label>
@@ -161,7 +162,7 @@
       </button>
       <span id="system-update-status" class="text-muted small" aria-live="polite"></span>
     </div>
-    <pre id="system-update-details" class="small mt-2 mb-0" style="white-space:pre-wrap;display:none;"></pre>
+    <pre id="system-update-details" class="small mt-2 mb-0" style="white-space:pre-wrap;max-height:24rem;overflow:auto;display:none;"></pre>
 
     <hr class="my-3">
 
@@ -238,6 +239,8 @@ const SYSTEM_UPDATE_TEXT = {
   lmsError: {{ t("system_update.lms_error")|tojson }},
   heldBack: {{ t("system_update.held_back")|tojson }},
   rebootRequired: {{ t("system_update.reboot_required")|tojson }},
+  reconnecting: {{ t("system_update.reconnecting")|tojson }},
+  reconnectFailed: {{ t("system_update.reconnect_failed")|tojson }},
   requestError: {{ t("system_update.request_error")|tojson }}
 };
 const MSG_PLAYER_RESTARTING = {{ t("settings.player_restarting")|tojson }};
@@ -398,13 +401,24 @@ function doGitUpdateAll(){
 }
 
 // ── LMS Plugin Updates ─────────────────────────────────────────────────────
+let systemUpdateRetryCount = 0;
+const SYSTEM_UPDATE_MAX_RETRIES = 120;
+
 function setSystemUpdateButtons(disabled){
   ['btn-system-check','btn-system-debian','btn-system-lms'].forEach(id => {
     document.getElementById(id).disabled = disabled;
   });
 }
 function pollSystemUpdate(){
-  fetch('/api/system-updates/status').then(r => r.json()).then(d => {
+  fetch('/api/system-updates/status', {cache:'no-store'}).then(r => {
+    if(!r.ok){
+      const error = new Error(r.statusText || String(r.status));
+      error.status = r.status;
+      throw error;
+    }
+    return r.json();
+  }).then(d => {
+    systemUpdateRetryCount = 0;
     const status = document.getElementById('system-update-status');
     const details = document.getElementById('system-update-details');
     const btnDebian = document.getElementById('btn-system-debian');
@@ -412,6 +426,11 @@ function pollSystemUpdate(){
     if(d.running){
       setSystemUpdateButtons(true);
       status.textContent = d.message || SYSTEM_UPDATE_TEXT.check;
+      if(d.output){
+        details.textContent = d.output;
+        details.style.display = '';
+        details.scrollTop = details.scrollHeight;
+      }
       setTimeout(pollSystemUpdate, 1500);
       return;
     }
@@ -422,7 +441,7 @@ function pollSystemUpdate(){
       const debian = d.result.debian || {};
       const packages = debian.updates || [];
       const lms = d.result.lms_core || {};
-      const lines = [];
+      const lines = d.output ? [d.output] : [];
       status.textContent = SYSTEM_UPDATE_TEXT.checkComplete;
       lines.push(packages.length
         ? SYSTEM_UPDATE_TEXT.debianAvailable.replace('{count}', packages.length)
@@ -450,13 +469,13 @@ function pollSystemUpdate(){
     }
     if(d.phase === 'failed'){
       status.textContent = SYSTEM_UPDATE_TEXT.requestError.replace('{error}', d.error || d.message || '');
-      details.textContent = '';
-      details.style.display = 'none';
+      details.textContent = [d.output, d.error].filter(Boolean).join('\n');
+      details.style.display = details.textContent ? '' : 'none';
       return;
     }
     if(d.phase === 'complete'){
       status.textContent = d.message || SYSTEM_UPDATE_TEXT.checkComplete;
-      const lines = [];
+      const lines = d.output ? [d.output] : [];
       if(d.result && d.result.reboot_required) lines.push(SYSTEM_UPDATE_TEXT.rebootRequired);
       if(d.result && d.result.backup) lines.push('LMS prefs backup: ' + d.result.backup);
       details.textContent = lines.join('\n');
@@ -464,8 +483,24 @@ function pollSystemUpdate(){
       return;
     }
   }).catch(e => {
-    document.getElementById('system-update-status').textContent =
-      SYSTEM_UPDATE_TEXT.requestError.replace('{error}', e);
+    const status = document.getElementById('system-update-status');
+    if(e.status && e.status < 500){
+      status.textContent = SYSTEM_UPDATE_TEXT.requestError.replace('{error}', e.message || e);
+      document.getElementById('btn-system-check').disabled = false;
+      document.getElementById('btn-system-debian').disabled = true;
+      document.getElementById('btn-system-lms').disabled = true;
+      return;
+    }
+    if(systemUpdateRetryCount >= SYSTEM_UPDATE_MAX_RETRIES){
+      status.textContent = SYSTEM_UPDATE_TEXT.reconnectFailed;
+      document.getElementById('btn-system-check').disabled = false;
+      document.getElementById('btn-system-debian').disabled = true;
+      document.getElementById('btn-system-lms').disabled = true;
+      return;
+    }
+    systemUpdateRetryCount += 1;
+    status.textContent = SYSTEM_UPDATE_TEXT.reconnecting;
+    setTimeout(pollSystemUpdate, 2000);
   });
 }
 function startSystemUpdate(action){

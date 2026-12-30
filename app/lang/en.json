@@ -543,6 +543,7 @@
     "shutdown_desc": "Full shutdown. Can only be restarted by unplugging power.",
     "update_title": "Software update",
     "update_desc": "Updates the code from GitHub. Configuration (config.json) is not overwritten.",
+    "update_power_warning": "Do not disconnect power during an update. The update continues through brief Wi-Fi or web interruptions.",
     "token_label": "GitHub token (for private repo)",
     "token_placeholder": "ghp_xxxxxxxxxxxx",
     "token_help": "Personal access token with \"repo\" permission. Stored in config.json.",
@@ -644,7 +645,7 @@
     "desc": "System packages and the LMS core are checked and updated separately. No automatic reboot is performed.",
     "check": "Check for updates",
     "checking": "Checking for available updates...",
-    "confirm_debian": "Install available Debian system package updates now? Held-back packages and the LMS core are handled separately.",
+    "confirm_debian": "Install available Debian system package updates now? Wi-Fi or the web UI may briefly disconnect. The update job will continue.",
     "confirm_lms": "Update the LMS server core? The LMS service will restart afterwards.",
     "check_complete": "Update check complete.",
     "no_debian": "No Debian package updates are available.",
@@ -657,6 +658,8 @@
     "held_back": "Held-back packages: {packages}",
     "reboot_required": "A system reboot is required; it will not be performed automatically.",
     "pin_required": "Enable PIN protection before using update actions.",
+    "reconnecting": "Connection interrupted; retrying update status...",
+    "reconnect_failed": "Cannot reconnect to the box. The update may still be running; reload after reconnecting.",
     "request_error": "Update error: {error}"
   },
   "boot": {

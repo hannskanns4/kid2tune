@@ -543,6 +543,7 @@
     "shutdown_desc": "Kompletter Shutdown. Nur per Strom-Trennen wieder anschaltbar.",
     "update_title": "Software-Update",
     "update_desc": "Aktualisiert den Code von GitHub. Die Konfiguration (config.json) wird nicht überschrieben.",
+    "update_power_warning": "Während eines Updates die Stromversorgung nicht trennen. Auch bei einer kurzen WLAN- oder Webunterbrechung läuft der Updateprozess weiter.",
     "token_label": "GitHub Token (für privates Repo)",
     "token_placeholder": "ghp_xxxxxxxxxxxx",
     "token_help": "Personal Access Token mit \"repo\" Berechtigung. Wird in config.json gespeichert.",
@@ -644,7 +645,7 @@
     "desc": "Systempakete und LMS-Core werden getrennt geprüft und aktualisiert. Es erfolgt kein automatischer Neustart.",
     "check": "Updates prüfen",
     "checking": "Prüfe verfügbare Updates...",
-    "confirm_debian": "Verfügbare Debian-Systempakete jetzt aktualisieren? Zurückgehaltene Pakete und LMS-Core werden separat behandelt.",
+    "confirm_debian": "Verfügbare Debian-Systempakete jetzt aktualisieren? WLAN oder Weboberfläche können währenddessen kurz unterbrochen sein. Der Updatejob läuft weiter.",
     "confirm_lms": "Den LMS-Server-Core aktualisieren? Der LMS-Dienst wird danach neu gestartet.",
     "check_complete": "Update-Prüfung abgeschlossen.",
     "no_debian": "Keine Debian-Paketupdates verfügbar.",
@@ -657,6 +658,8 @@
     "held_back": "Zurückgehaltene Pakete: {packages}",
     "reboot_required": "Ein Systemneustart wird benötigt; er wird nicht automatisch ausgeführt.",
     "pin_required": "Aktiviere zuerst den PIN-Schutz für Update-Aktionen.",
+    "reconnecting": "Verbindung unterbrochen; Update-Status wird erneut abgefragt...",
+    "reconnect_failed": "Keine Verbindung zur Box. Das Update kann weiterlaufen; Seite nach Wiederverbindung neu laden.",
     "request_error": "Update-Fehler: {error}"
   },
   "boot": {

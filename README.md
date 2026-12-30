@@ -406,6 +406,8 @@ LMS plugin updates:
   versions and held-back packages.
 - **Install Debian packages** updates available non-LMS packages only. It does
   not remove packages, run a full distribution upgrade, or reboot the box.
+  Command output is shown while the job runs; brief Wi-Fi interruptions are
+  retried. Do not disconnect power during any update.
 - **Update LMS core** uses a newer configured APT candidate when available;
   otherwise it uses the newer `.deb` staged in LMS's own update cache. The
   package name, version and architecture are checked before installation. LMS

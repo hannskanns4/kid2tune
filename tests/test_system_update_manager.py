@@ -76,6 +76,18 @@ Inst lyrionmusicserver [9.0.0-1] (9.1.0-1 local-deb [all])
         self.assertNotIn("bad;command", command)
         self.assertEqual(result["updated"], ["curl"])
 
+    def test_command_output_is_streamed_into_bounded_job_log(self):
+        with patch.dict(system_update_manager._STATE, {"output": ""}):
+            result = system_update_manager._run([
+                sys.executable, "-c", "print('package update progress')",
+            ], timeout=5)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("package update progress", result.stdout)
+            self.assertIn("package update progress", system_update_manager._STATE["output"])
+
+            system_update_manager._append_output("x" * (system_update_manager._MAX_OUTPUT_CHARS + 10))
+            self.assertEqual(len(system_update_manager._STATE["output"]), system_update_manager._MAX_OUTPUT_CHARS)
+
 
 class LmsVersionTests(unittest.TestCase):
     def test_version_tuple_accepts_release_tags_and_debian_versions(self):
@@ -107,6 +119,19 @@ class LmsVersionTests(unittest.TestCase):
         self.assertEqual(
             system_update_manager.parse_lms_installer_paths(html),
             ["/var/lib/squeezeboxserver/cache/updates/lyrionmusicserver_9.1.1_arm.deb"],
+        )
+
+    @patch.object(system_update_manager, "_run")
+    def test_deb_fields_parse_dpkg_control_headers(self, run):
+        run.return_value = CompletedProcess(
+            [], 0,
+            "Package: lyrionmusicserver\nVersion: 9.1.1\nArchitecture: all\n",
+            "",
+        )
+
+        self.assertEqual(
+            system_update_manager._deb_fields("cached-lms.deb"),
+            ("lyrionmusicserver", "9.1.1", "all"),
         )
 
     @patch.object(system_update_manager, "_cached_lms_package")

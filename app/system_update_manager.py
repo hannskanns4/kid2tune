@@ -1,12 +1,15 @@
 """Debian package and Lyrion Music Server core updates."""
 import logging
 import os
+import queue
 import re
 import subprocess
 import tarfile
 import threading
 import time
 import uuid
+from collections import deque
+from email.parser import Parser
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
@@ -20,6 +23,7 @@ _APT_PACKAGE_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
 _APT_UPDATE_RE = re.compile(
     r"^Inst\s+(\S+)(?:\s+\[([^\]]+)\])?\s+\(([^\s)]+)", re.MULTILINE
 )
+_MAX_OUTPUT_CHARS = 16_000
 _JOB_LOCK = threading.Lock()
 _STATE_LOCK = threading.Lock()
 _STATE = {
@@ -29,6 +33,7 @@ _STATE = {
     "message": "",
     "result": None,
     "error": "",
+    "output": "",
 }
 
 
@@ -86,12 +91,59 @@ def _run(args, timeout=60):
     env = os.environ.copy()
     env.update({"DEBIAN_FRONTEND": "noninteractive", "LC_ALL": "C"})
     try:
-        return subprocess.run(
-            args, capture_output=True, text=True, timeout=timeout, env=env,
-            check=False,
+        process = subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding="utf-8", errors="replace", bufsize=1, env=env,
         )
     except Exception as exc:
         raise UpdateError(f"Could not run {args[0]}: {exc}") from exc
+
+    output_queue = queue.Queue()
+
+    def read_output():
+        try:
+            for line in process.stdout:
+                output_queue.put(line)
+        finally:
+            process.stdout.close()
+            output_queue.put(None)
+
+    reader = threading.Thread(target=read_output, daemon=True)
+    reader.start()
+    deadline = time.monotonic() + timeout
+    output_tail = deque()
+    output_size = 0
+    stream_finished = False
+    while not stream_finished:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            process.kill()
+            process.wait()
+            reader.join(timeout=1)
+            raise UpdateError(f"{args[0]} timed out after {timeout} seconds")
+        try:
+            line = output_queue.get(timeout=min(0.2, remaining))
+        except queue.Empty:
+            if process.poll() is not None and not reader.is_alive():
+                break
+            continue
+        if line is None:
+            stream_finished = True
+            continue
+        output_tail.append(line)
+        output_size += len(line)
+        while output_size > _MAX_OUTPUT_CHARS and output_tail:
+            output_size -= len(output_tail.popleft())
+        _append_output(line)
+
+    returncode = process.wait()
+    reader.join(timeout=1)
+    return subprocess.CompletedProcess(args, returncode, "".join(output_tail), "")
+
+
+def _append_output(text: str):
+    with _STATE_LOCK:
+        _STATE["output"] = (_STATE.get("output", "") + text)[-_MAX_OUTPUT_CHARS:]
 
 
 def _require_root():
@@ -291,11 +343,15 @@ def _deb_fields(path: str):
         timeout=30,
     )
     if result.returncode != 0:
-        raise UpdateError("The LMS update package is invalid: " + result.stderr[-1000:])
-    fields = result.stdout.splitlines()
-    if len(fields) != 3:
+        raise UpdateError("The LMS update package is invalid: " + (result.stderr or result.stdout)[-1000:])
+    control = Parser().parsestr(result.stdout)
+    fields = tuple(
+        control.get(name, "").strip()
+        for name in ("Package", "Version", "Architecture")
+    )
+    if not all(fields):
         raise UpdateError("The LMS update package metadata is incomplete.")
-    return tuple(field.strip() for field in fields)
+    return fields
 
 
 def _debian_version_greater(candidate: str, current: str) -> bool:
@@ -331,7 +387,7 @@ def _apply_lms_core_update():
         service = "lyrionmusicserver" if package == "lyrionmusicserver" else "logitechmediaserver"
         restart = _run(["systemctl", "restart", service], timeout=60)
         if restart.returncode != 0:
-            raise UpdateError("LMS was updated, but its service restart failed: " + restart.stderr[-1500:])
+            raise UpdateError("LMS was updated, but its service restart failed: " + (restart.stderr or restart.stdout)[-1500:])
         return {
             "message": f"LMS {apt_candidate['available']} installed successfully from APT.",
             "installed": apt_candidate["available"],
@@ -367,7 +423,7 @@ def _apply_lms_core_update():
     service = "lyrionmusicserver" if package == "lyrionmusicserver" else "logitechmediaserver"
     restart = _run(["systemctl", "restart", service], timeout=60)
     if restart.returncode != 0:
-        raise UpdateError("LMS was installed, but its service restart failed: " + restart.stderr[-1500:])
+        raise UpdateError("LMS was installed, but its service restart failed: " + (restart.stderr or restart.stdout)[-1500:])
     return {
         "message": f"LMS {deb_version} installed successfully.",
         "installed": deb_version,
@@ -421,6 +477,7 @@ def start_job(action: str):
             "message": "Update job started.",
             "result": None,
             "error": "",
+            "output": "",
             "started": time.time(),
             "finished": None,
         })
