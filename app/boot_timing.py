@@ -58,10 +58,13 @@ def players_ready() -> bool:
 
 
 def spotty_ready() -> bool:
-    try:
-        return lms_rpc(["", ["can", "spotty", "items", "?"]]).get("_can") == 1
-    except Exception:
-        return False
+    for plugin in ("spotty", "spotifyconnect"):
+        try:
+            if lms_rpc(["", ["can", plugin, "items", "?"]]).get("_can") == 1:
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def squeezelite_registered() -> bool:

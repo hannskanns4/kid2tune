@@ -69,6 +69,7 @@
     "quick_play_placeholder": "Spotify-Link, Stream-URL oder Podcast einfügen...",
     "quick_play": "Abspielen",
     "playing": "Spiele: {url}",
+    "play_failed": "Wiedergabe konnte nicht gestartet werden. Bitte LMS und Player-Verbindung prüfen.",
     "no_link": "Kein Link angegeben.",
     "invalid_volume": "Ungültiger Volume-Wert",
     "unknown_action": "Unbekannte Aktion"

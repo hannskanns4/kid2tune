@@ -201,6 +201,7 @@ def handle_card(uid_hex: str):
         resume    = entry.get("resume", False)
         position  = entry.get("position", 0)
         log.info(f"Card {uid_hex} -> '{label}' ({item_type}: {item_id})")
+        playback_ok = True
         try:
             if item_type == "bluetooth":
                 # Switch audio to Bluetooth device
@@ -223,12 +224,18 @@ def handle_card(uid_hex: str):
                     else:
                         log.warning(f"Download failed: {result}")
                 if local_path and os.path.isfile(local_path):
-                    lms_client.play_item("url", f"file://{local_path}", label=label)
+                    play_ok, play_error = lms_client.play_item(
+                        "url", f"file://{local_path}", label=label,
+                    )
+                    playback_ok = play_ok
+                    if not play_ok:
+                        log.error(f"Playback failed for card {uid_hex}: {play_error}")
                     # Push file to NAS in background (in case other boxes need it).
                     # Must not run inline: a stalled CIFS mount would block the
                     # scan loop for minutes.
                     _run_bg(sync_manager.push_music_file, local_path)
                 else:
+                    playback_ok = False
                     log.error(f"Local file not found: {local_path}")
             elif item_type == "local_album":
                 tracks = sync_manager.pull_music_album(item_id)
@@ -283,9 +290,12 @@ def handle_card(uid_hex: str):
                     log.info("Activating multiroom sync as master...")
                     _run_bg(multiroom_manager.activate_master)
             else:
-                lms_client.play_item(item_type, item_id, label=label)
+                play_ok, play_error = lms_client.play_item(item_type, item_id, label=label)
+                playback_ok = play_ok
+                if not play_ok:
+                    log.error(f"Playback failed for card {uid_hex}: {play_error}")
             # Resume: jump to saved position
-            if resume and position > 0 and item_type not in ("bluetooth", "multiroom", "sleep"):
+            if resume and playback_ok and position > 0 and item_type not in ("bluetooth", "multiroom", "sleep"):
                 # Wait until playback actually started. Hard deadline: each
                 # get_status() costs two RPCs, so a hung LMS could otherwise
                 # stall the scan loop for a minute.

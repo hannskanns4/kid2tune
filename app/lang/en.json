@@ -69,6 +69,7 @@
     "quick_play_placeholder": "Paste Spotify link, stream URL or podcast...",
     "quick_play": "Play",
     "playing": "Playing: {url}",
+    "play_failed": "Playback could not be started. Check LMS and the player connection.",
     "no_link": "No link provided.",
     "invalid_volume": "Invalid volume value",
     "unknown_action": "Unknown action"

@@ -3,10 +3,12 @@ lms_client.py – JSON-RPC wrapper for Lyrion Music Server
 """
 import json
 import os
+import re
 import time
 import socket
 import logging
 import requests
+from urllib.parse import urlsplit
 
 log = logging.getLogger(__name__)
 
@@ -19,15 +21,55 @@ def _cfg():
     return config_manager.read_config()
 
 
-def _rpc(params: list):
-    cfg = _cfg()
-    url = f"http://{cfg['lms_host']}:{cfg['lms_port']}/jsonrpc.js"
-    payload = {"id": 1, "method": "slim.request", "params": params}
+def normalize_spotify_url(value: str) -> str:
+    """Convert supported Spotify web links to LMS-compatible Spotify URIs."""
     try:
-        r = requests.post(url, json=payload, timeout=3)
-        return r.json().get("result", {})
+        parsed = urlsplit(value)
+    except ValueError:
+        return value
+    if parsed.scheme not in ("http", "https") or parsed.hostname != "open.spotify.com":
+        return value
+
+    parts = [part for part in parsed.path.split("/") if part]
+    if parts and parts[0].startswith("intl-"):
+        parts = parts[1:]
+    if len(parts) != 2 or parts[0] not in {"track", "album", "playlist", "artist"}:
+        return value
+    if not re.fullmatch(r"[A-Za-z0-9]+", parts[1]):
+        return value
+    return f"spotify:{parts[0]}:{parts[1]}"
+
+
+class LMSRpcError(RuntimeError):
+    """Raised when an LMS JSON-RPC request fails."""
+
+
+def _rpc(params: list, timeout: float = 3, strict: bool = False):
+    try:
+        method = str(params[1][0])
+    except (IndexError, TypeError):
+        method = "unknown"
+    started = time.monotonic()
+    try:
+        cfg = _cfg()
+        url = f"http://{cfg['lms_host']}:{cfg['lms_port']}/jsonrpc.js"
+        payload = {"id": 1, "method": "slim.request", "params": params}
+        response = requests.post(url, json=payload, timeout=timeout)
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict) or data.get("error"):
+            raise ValueError(f"Invalid LMS RPC response: {data!r}")
+        if "result" not in data:
+            raise ValueError("LMS RPC response has no result")
+        result = data["result"]
+        log.debug("LMS RPC completed method=%s elapsed_ms=%d", method,
+                  int((time.monotonic() - started) * 1000))
+        return result if isinstance(result, dict) else {}
     except Exception as e:
-        log.warning(f"LMS RPC failed: {e}")
+        log.warning("LMS RPC failed method=%s elapsed_ms=%d: %s", method,
+                    int((time.monotonic() - started) * 1000), e)
+        if strict:
+            raise LMSRpcError(str(e)) from e
         return {}
 
 
@@ -277,7 +319,7 @@ def get_item_artwork(item_type: str, item_id: str) -> str:
         return ""
 
 
-def play_item(item_type: str, item_id: str, label: str = ""):
+def play_item(item_type: str, item_id: str, label: str = "") -> tuple[bool, str]:
     """
     Plays an LMS item.
     item_type: 'track', 'album', 'playlist', 'url'
@@ -286,25 +328,31 @@ def play_item(item_type: str, item_id: str, label: str = ""):
     """
     pid = _get_player_id()
     if not pid:
-        return
+        return False, "player_not_found"
+    item_id = normalize_spotify_url(item_id)
     # Spotify URIs and URLs are always treated as URL type
     if item_id.startswith(("spotify:", "http://", "https://")):
         item_type = "url"
     if item_type == "track":
-        _rpc([pid, ["playlistcontrol", "cmd:load", f"track_id:{item_id}"]])
+        params = [pid, ["playlistcontrol", "cmd:load", f"track_id:{item_id}"]]
     elif item_type == "album":
-        _rpc([pid, ["playlistcontrol", "cmd:load", f"album_id:{item_id}"]])
+        params = [pid, ["playlistcontrol", "cmd:load", f"album_id:{item_id}"]]
     elif item_type == "playlist":
-        _rpc([pid, ["playlistcontrol", "cmd:load", f"playlist_id:{item_id}"]])
+        params = [pid, ["playlistcontrol", "cmd:load", f"playlist_id:{item_id}"]]
     elif item_type == "url":
-        _rpc([pid, ["playlist", "play", item_id]])
+        params = [pid, ["playlist", "play", item_id]]
     else:
-        return
+        return False, "unsupported_item_type"
+    try:
+        _rpc(params, strict=True)
+    except LMSRpcError as e:
+        return False, str(e)
     try:
         import play_history
         play_history.record_play(item_type, item_id, label)
     except Exception as e:
         log.debug(f"play_history record failed: {e}")
+    return True, "submitted"
 
 
 def play_local_album(file_paths: list, album_id: str, label: str = ""):

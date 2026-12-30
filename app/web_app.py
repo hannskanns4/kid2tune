@@ -67,8 +67,8 @@ def _ensure_secret_key() -> str:
 
 app.secret_key = _ensure_secret_key()
 
-# Uploads (music files, update packages) are read into memory – without a cap
-# a single large POST is enough to OOM-kill the service on a Pi.
+# Bound multipart requests; file handlers should process upload streams without
+# creating additional full-size in-memory copies.
 app.config["MAX_CONTENT_LENGTH"] = 128 * 1024 * 1024
 # Do not send the session cookie on cross-site requests: without it any page
 # opened in the household could act on an unlocked adult session.
@@ -389,20 +389,17 @@ def api_control(action):
 @app.route("/api/play/url", methods=["POST"])
 def api_play_url():
     """Plays a link directly (Spotify, stream, URL). Auto-detection."""
-    import re as _re
     data = request.json or {}
-    value = data.get("url", "").strip()
+    value = str(data.get("url", "") or "").strip()
     if not value:
         return jsonify({"ok": False, "message": i18n.t("player.no_link")}), 400
 
-    # Convert Spotify URL to URI
-    sp = _re.match(
-        r"https?://open\.spotify\.com/(?:intl-[a-z]+/)?(track|album|playlist|artist)/([a-zA-Z0-9]+)",
-        value)
-    if sp:
-        value = f"spotify:{sp.group(1)}:{sp.group(2)}"
+    value = lms_client.normalize_spotify_url(value)
 
-    lms_client.play_item("url", value)
+    ok, reason = lms_client.play_item("url", value)
+    if not ok:
+        log.warning("Quick play failed: %s", reason)
+        return jsonify({"ok": False, "message": i18n.t("player.play_failed")}), 503
     return jsonify({"ok": True, "message": i18n.t("player.playing", url=value)})
 
 
@@ -437,6 +434,7 @@ def api_volume_max_set():
 # ── RFID Management ─────────────────────────────────────────────────────────
 
 RFID_CSV_COLUMNS = ("card_id", "link", "description", "type", "resume")
+MAX_RFID_CSV_BYTES = 8 * 1024 * 1024
 RFID_MAPPING_TYPES = {
     "track", "album", "playlist", "url", "local", "local_album",
     "bluetooth", "multiroom", "sleep", "shutdown",
@@ -471,12 +469,9 @@ def _validate_rfid_csv_rows(rows):
             raise ValueError("invalid_type")
         label = str(row.get("description", "") or "").strip() or value
         resume = str(row.get("resume", "") or "").strip().lower() in {"1", "true", "yes", "ja", "on"}
-        spotify = re.match(
-            r"https?://open\.spotify\.com/(?:intl-[a-z]+/)?(track|album|playlist|artist)/([a-zA-Z0-9]+)",
-            value,
-        )
-        if spotify:
-            value = f"spotify:{spotify.group(1)}:{spotify.group(2)}"
+        normalized = lms_client.normalize_spotify_url(value)
+        if normalized != value:
+            value = normalized
             item_type = "url"
         validated.append({
             "card_id": card_id,
@@ -657,7 +652,9 @@ def rfid_csv_import():
     if upload is None or not upload.filename:
         return redirect(url_for("rfid_page", csv_error="1"))
     try:
-        content = upload.read()
+        content = upload.stream.read(MAX_RFID_CSV_BYTES + 1)
+        if len(content) > MAX_RFID_CSV_BYTES:
+            return redirect(url_for("rfid_page", csv_error="1"))
         try:
             text = content.decode("utf-8-sig")
         except UnicodeDecodeError:
@@ -904,13 +901,9 @@ def rfid_assign():
     if not uid or not value:
         return redirect(url_for("rfid_page"))
 
-    # Convert Spotify URL to URI
-    # https://open.spotify.com/playlist/3tNYL910jL5qlqfPFmncZj?si=...
-    # -> spotify:playlist:3tNYL910jL5qlqfPFmncZj
-    import re as _re
-    sp = _re.match(r"https?://open\.spotify\.com/(?:intl-[a-z]+/)?(track|album|playlist|artist)/([a-zA-Z0-9]+)", value)
-    if sp:
-        value = f"spotify:{sp.group(1)}:{sp.group(2)}"
+    normalized = lms_client.normalize_spotify_url(value)
+    if normalized != value:
+        value = normalized
         itype = "url"
 
     now = datetime.now(timezone.utc).isoformat()
@@ -964,11 +957,9 @@ def rfid_edit(uid):
     if not value:
         return redirect(url_for("rfid_page"))
 
-    # Convert Spotify URL to URI
-    import re as _re
-    sp = _re.match(r"https?://open\.spotify\.com/(?:intl-[a-z]+/)?(track|album|playlist|artist)/([a-zA-Z0-9]+)", value)
-    if sp:
-        value = f"spotify:{sp.group(1)}:{sp.group(2)}"
+    normalized = lms_client.normalize_spotify_url(value)
+    if normalized != value:
+        value = normalized
         itype = "url"
 
     now = datetime.now(timezone.utc).isoformat()
@@ -1029,7 +1020,10 @@ def _play_mapping(entry, fallback_label=""):
                 if not ok:
                     return {"ok": False, "message": i18n.t("rfid.file_not_found", error=result)}, 404
                 local_path = result
-            lms_client.play_item("url", f"file://{local_path}", label=label)
+            ok, reason = lms_client.play_item("url", f"file://{local_path}", label=label)
+            if not ok:
+                log.warning("Local file playback failed for %s: %s", item_id, reason)
+                return {"ok": False, "message": i18n.t("player.play_failed")}, 503
             try:
                 sync_manager.push_music_file(local_path)
             except Exception:
@@ -1073,7 +1067,10 @@ def _play_mapping(entry, fallback_label=""):
                 msg = i18n.t("multiroom.activated") if ok else i18n.t("multiroom.no_boxes")
                 return {"ok": ok, "message": msg}, 200
         else:
-            lms_client.play_item(item_type, item_id, label=label)
+            ok, reason = lms_client.play_item(item_type, item_id, label=label)
+            if not ok:
+                log.warning("Card playback failed for %s: %s", label, reason)
+                return {"ok": False, "message": i18n.t("player.play_failed")}, 503
             return {"ok": True, "message": i18n.t("rfid.playing", label=label)}, 200
     except Exception as e:
         return {"ok": False, "message": str(e)}, 500
@@ -1158,11 +1155,9 @@ def rfid_pending_edit(pid):
     if not value:
         return redirect(url_for("rfid_page"))
 
-    # Convert Spotify URL to URI (same as card assign/edit)
-    import re as _re
-    sp = _re.match(r"https?://open\.spotify\.com/(?:intl-[a-z]+/)?(track|album|playlist|artist)/([a-zA-Z0-9]+)", value)
-    if sp:
-        value = f"spotify:{sp.group(1)}:{sp.group(2)}"
+    normalized = lms_client.normalize_spotify_url(value)
+    if normalized != value:
+        value = normalized
         itype = "url"
 
     resume = request.form.get("resume") == "1"
@@ -1841,7 +1836,8 @@ def update_package():
         return jsonify({"ok": False, "message": i18n.t("security.no_package")}), 400
     pkg = request.files["package"]
     try:
-        tar = tarfile.open(fileobj=io.BytesIO(pkg.read()), mode="r:gz")
+        pkg.stream.seek(0)
+        tar = tarfile.open(fileobj=pkg.stream, mode="r:gz")
         # Security check: no paths outside APP_DIR, no symlinks
         for member in tar.getmembers():
             if member.name.startswith("/") or ".." in member.name:
@@ -1887,7 +1883,8 @@ def update_trigger():
     """Bundles ALL local code files and sends them to all boxes on the network.
     Uses the same file list as the git update (update_manager.iter_code_files),
     so no category (e.g. static/) can be forgotten."""
-    secret = load_config().get("security", {}).get("cluster_secret", "")
+    cfg = load_config()
+    secret = cfg.get("security", {}).get("cluster_secret", "")
     if not secret:
         return jsonify({
             "ok": False,
@@ -1899,15 +1896,16 @@ def update_trigger():
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for rel in update_manager.iter_code_files(DIR):
             tar.add(os.path.join(DIR, rel), arcname=rel)
-    buf.seek(0)
-    package_data = buf.read()
 
     # Send to all boxes
-    boxes = multiroom_manager.discover_boxes()
+    own_ip = multiroom_manager.get_own_ip()
+    known_boxes = list({ip for ip in cfg.get("known_boxes", {}).values() if ip and ip != own_ip})
+    boxes = known_boxes or multiroom_manager.discover_boxes()
     results = []
     for box_ip in boxes:
         try:
-            files = {"package": ("update.tar.gz", io.BytesIO(package_data), "application/gzip")}
+            buf.seek(0)
+            files = {"package": ("update.tar.gz", buf, "application/gzip")}
             r = cluster_auth.signed_request(
                 "POST", f"http://{box_ip}:80/api/update/package", secret,
                 files=files, timeout=30,
@@ -2634,8 +2632,16 @@ def _alarm_check_loop():
                                 entry = cfg.get("rfid_mappings", {}).get(uid)
                                 if entry:
                                     lms_client.set_volume(vol)
-                                    lms_client.play_item(entry.get("type", "url"), entry.get("value", ""), label=entry.get('label', uid))
-                                    logging.getLogger("WEB").info(f"Alarm: '{entry.get('label', uid)}' at vol {vol}")
+                                    ok, reason = lms_client.play_item(
+                                        entry.get("type", "url"), entry.get("value", ""),
+                                        label=entry.get("label", uid),
+                                    )
+                                    if ok:
+                                        logging.getLogger("WEB").info(f"Alarm: '{entry.get('label', uid)}' at vol {vol}")
+                                    else:
+                                        logging.getLogger("WEB").warning(
+                                            "Alarm playback failed for %s: %s", uid, reason,
+                                        )
                 _last_alarm_minute = current_time
         except Exception as e:
             logging.getLogger("WEB").error(f"Alarm check error: {e}")

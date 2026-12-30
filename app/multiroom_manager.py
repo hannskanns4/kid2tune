@@ -14,6 +14,7 @@ import subprocess
 import time
 import logging
 import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FuturesTimeoutError
 from functools import wraps
 
 logging.basicConfig(
@@ -34,6 +35,11 @@ import lms_client
 import cluster_auth
 
 _sync_lock = threading.Lock()
+_discovery_lock = threading.Lock()
+_discovery_cache = {}
+_DISCOVERY_CACHE_TTL = 30
+_DISCOVERY_TIMEOUT = 4
+_DISCOVERY_WORKERS = 16
 
 
 def _load_config() -> dict:
@@ -84,33 +90,55 @@ def discover_boxes() -> list:
     own_ip = get_own_ip()
     if not own_ip:
         return []
-    subnet = ".".join(own_ip.split(".")[:3])
-    found = []
+    with _discovery_lock:
+        now = time.monotonic()
+        cached = _discovery_cache.get(own_ip)
+        if cached and now - cached[0] < _DISCOVERY_CACHE_TTL:
+            return list(cached[1])
 
-    def check(ip):
-        if ip == own_ip:
+        subnet = ".".join(own_ip.split(".")[:3])
+        secret = _cluster_secret()
+
+        def check(ip):
+            if ip == own_ip:
+                return None
+            try:
+                response = cluster_auth.signed_request(
+                    "GET", f"http://{ip}:80/api/multiroom/status",
+                    secret, timeout=1,
+                )
+                if response.ok:
+                    data = response.json()
+                    if "active" in data or "role" in data:
+                        return ip
+            except Exception:
+                pass
             return None
-        try:
-            r = cluster_auth.signed_request(
-                "GET", f"http://{ip}:80/api/multiroom/status",
-                _cluster_secret(), timeout=1,
-            )
-            if r.ok:
-                data = r.json()
-                # Only real kid2tune boxes (response must contain "role" or "active")
-                if "active" in data or "role" in data:
-                    return ip
-        except Exception:
-            pass
-        return None
 
-    from concurrent.futures import ThreadPoolExecutor
-    log.info(f"Scanning subnet {subnet}.0/24 for kid2tune boxes...")
-    with ThreadPoolExecutor(max_workers=50) as ex:
-        results = list(ex.map(check, [f"{subnet}.{i}" for i in range(1, 255)]))
-    found = [r for r in results if r]
-    log.info(f"{len(found)} box(es) found: {found}")
-    return found
+        addresses = [f"{subnet}.{i}" for i in range(1, 255)]
+        log.info(f"Scanning subnet {subnet}.0/24 for kid2tune boxes...")
+        executor = ThreadPoolExecutor(max_workers=_DISCOVERY_WORKERS)
+        futures = [executor.submit(check, ip) for ip in addresses]
+        found = []
+        try:
+            for future in as_completed(futures, timeout=_DISCOVERY_TIMEOUT):
+                try:
+                    box = future.result()
+                    if box:
+                        found.append(box)
+                except Exception:
+                    continue
+        except FuturesTimeoutError:
+            log.warning("Multiroom discovery exceeded %ss; returning partial results.", _DISCOVERY_TIMEOUT)
+        finally:
+            for future in futures:
+                future.cancel()
+            executor.shutdown(wait=False, cancel_futures=True)
+
+        found.sort(key=lambda ip: int(ip.rsplit(".", 1)[-1]))
+        _discovery_cache[own_ip] = (time.monotonic(), found)
+        log.info(f"{len(found)} box(es) found: {found}")
+        return found
 
 
 def is_synced() -> bool:
