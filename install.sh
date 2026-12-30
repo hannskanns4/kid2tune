@@ -126,44 +126,104 @@ info "System packages installed."
 step "Step 2: Install Lyrion Music Server"
 
 LMS_PKG=""
-dpkg -s lyrionmusicserver   2>/dev/null | grep -q "^Status: install ok installed" && LMS_PKG="lyrionmusicserver"   || true
-dpkg -s logitechmediaserver 2>/dev/null | grep -q "^Status: install ok installed" && LMS_PKG="logitechmediaserver" || true
-
-if [[ -n "$LMS_PKG" ]]; then
-    info "LMS already installed ($LMS_PKG)."
-else
-    LMS_VERSION=""
-    RELEASE_JSON=$(curl -sf --max-time 15 \
-        "https://api.github.com/repos/LMS-Community/slimserver/releases/latest" || echo "")
-    if [[ -n "$RELEASE_JSON" ]]; then
-        LMS_VERSION=$(echo "$RELEASE_JSON" | grep '"tag_name"' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+for candidate in lyrionmusicserver logitechmediaserver; do
+    if dpkg -s "$candidate" 2>/dev/null | grep -q "^Status: install ok installed"; then
+        LMS_PKG="$candidate"
+        break
     fi
-    [[ -z "$LMS_VERSION" ]] && LMS_VERSION=$(curl -sfI --max-time 15 \
-        "https://github.com/LMS-Community/slimserver/releases/latest" \
-        | grep -i "^location:" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
-    [[ -z "$LMS_VERSION" ]] && LMS_VERSION="9.1.0"
+done
 
-    info "LMS version: $LMS_VERSION"
-    LMS_URL="https://downloads.lms-community.org/LyrionMusicServer_v${LMS_VERSION}/lyrionmusicserver_${LMS_VERSION}_all.deb"
+LMS_INSTALLER_KEY=""
+case "$(dpkg --print-architecture)" in
+    arm64|armhf|armel) LMS_INSTALLER_KEY="debarm" ;;
+    amd64) LMS_INSTALLER_KEY="debamd64" ;;
+    *) error "No supported LMS Debian package for architecture $(dpkg --print-architecture)." ;;
+esac
 
-    # Download into a root-only directory, not a predictable path under
-    # /home/pi: as root, wget -O follows an existing symlink and would
-    # overwrite its target, and the .deb could be swapped between download
-    # and install. Not /tmp – tmpfs is too small on the Pi Zero 2W.
+# Use the same stable update metadata as LMS itself. GitHub Releases does not
+# publish a `latest` release for every LMS stable update.
+LMS_METADATA=$(curl --proto '=https' --proto-redir '=https' -fsSL --max-time 30 \
+    "https://lyrion.org/lms-server-repository/servers.json") \
+    || error "Could not fetch the official LMS version list."
+LMS_RELEASE=$(printf '%s' "$LMS_METADATA" | "$PYTHON" -c '
+import json
+import re
+import sys
+
+data = json.load(sys.stdin)
+key = sys.argv[1]
+entry = data.get("latest", {}).get(key)
+if not isinstance(entry, dict):
+    raise SystemExit("No stable LMS package for " + key)
+version = str(entry.get("version", ""))
+url = str(entry.get("url", ""))
+md5 = str(entry.get("md5", "")).lower()
+if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+    raise SystemExit("Invalid stable LMS version")
+if not url.startswith("https://downloads.lms-community.org/"):
+    raise SystemExit("Unexpected LMS download host")
+if not re.fullmatch(r"[0-9a-f]{32}", md5):
+    raise SystemExit("Invalid LMS package checksum")
+print(version, url, md5, sep="\t")
+' "$LMS_INSTALLER_KEY") || error "Could not read the stable LMS package metadata."
+IFS=$'\t' read -r LMS_VERSION LMS_URL LMS_MD5 <<< "$LMS_RELEASE"
+
+LMS_UPDATE_NEEDED=1
+if [[ "$LMS_PKG" == "logitechmediaserver" ]]; then
+    warn "Legacy logitechmediaserver package detected; leaving it unchanged."
+    LMS_UPDATE_NEEDED=0
+elif [[ "$LMS_PKG" == "lyrionmusicserver" ]]; then
+    LMS_INSTALLED_VERSION=$(dpkg-query -W -f='${Version}' "$LMS_PKG") \
+        || error "Could not read the installed LMS package version."
+    if dpkg --compare-versions "$LMS_VERSION" le "$LMS_INSTALLED_VERSION"; then
+        info "LMS is already current ($LMS_INSTALLED_VERSION)."
+        LMS_UPDATE_NEEDED=0
+    else
+        info "LMS update available: $LMS_INSTALLED_VERSION -> $LMS_VERSION."
+    fi
+else
+    info "Installing LMS $LMS_VERSION."
+fi
+
+if [[ "$LMS_UPDATE_NEEDED" == "1" ]]; then
+    # Keep the package out of /tmp (tmpfs can be too small on Pi Zero 2W),
+    # and out of a user-writable home directory.
     LMS_WORK="$(mktemp -d /var/tmp/kid2tune-lms.XXXXXX)"
     chmod 700 "$LMS_WORK"
     trap 'rm -rf "$LMS_WORK"' EXIT
     LMS_DEB="$LMS_WORK/lms_install.deb"
-    wget --show-progress -O "$LMS_DEB" "$LMS_URL" || error "LMS download failed."
+    curl --proto '=https' --proto-redir '=https' -fL --show-error \
+        --max-time 300 -o "$LMS_DEB" "$LMS_URL" || error "LMS download failed."
+    printf '%s  %s\n' "$LMS_MD5" "$LMS_DEB" | md5sum -c - \
+        || error "LMS package checksum verification failed."
+
+    LMS_DEB_CONTROL=$(dpkg-deb -f "$LMS_DEB") \
+        || error "Could not read downloaded LMS package metadata."
+    mapfile -t LMS_DEB_FIELDS < <(printf '%s\n' "$LMS_DEB_CONTROL" | "$PYTHON" -c '
+from email.parser import Parser
+import sys
+
+control = Parser().parsestr(sys.stdin.read())
+for field in ("Package", "Version", "Architecture"):
+    print(control.get(field, ""))
+')
+    [[ "${#LMS_DEB_FIELDS[@]}" -eq 3 ]] \
+        || error "Downloaded LMS package metadata is incomplete."
+    [[ "${LMS_DEB_FIELDS[0]}" == "lyrionmusicserver" ]] \
+        || error "Unexpected package in LMS download: ${LMS_DEB_FIELDS[0]}."
+    [[ "${LMS_DEB_FIELDS[1]}" == "$LMS_VERSION" ]] \
+        || error "Downloaded LMS package version does not match the stable version list."
+    [[ "${LMS_DEB_FIELDS[2]}" == "all" || "${LMS_DEB_FIELDS[2]}" == "$(dpkg --print-architecture)" ]] \
+        || error "Downloaded LMS package architecture is not supported on this box."
 
     while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
         warn "dpkg lock busy – waiting 5 seconds..."
         sleep 5
     done
 
-    apt-get install -y "$LMS_DEB" \
-        || { dpkg -i "$LMS_DEB" 2>/dev/null; apt-get install -f -y; } \
-        || error "LMS installation failed."
+    apt-get install -y --no-install-recommends --no-remove "$LMS_DEB" \
+        || { dpkg -i "$LMS_DEB" 2>/dev/null; apt-get install -f -y --no-remove; } \
+        || error "LMS installation/update failed."
     rm -f "$LMS_DEB"
 fi
 

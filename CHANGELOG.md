@@ -9,6 +9,9 @@ Versioning: **X.Y.Z** — X = major, Y = feature, Z = bugfix.
 - Debian-Systempakete und den LMS-Server-Core getrennt in den Einstellungen
   prüfen und aktualisieren; APT-Vorschau, Fortschrittsstatus und kein
   automatischer Systemneustart.
+- Installer wählt LMS Stable-Version und Architektur über die offizielle
+  Update-Metadatenquelle, prüft den Paket-Hash und aktualisiert ältere
+  `lyrionmusicserver`-Installationen.
 - Neue Installationen erhalten den änderbaren Start-PIN `1234`; vorhandene
   PINs werden nicht überschrieben.
 

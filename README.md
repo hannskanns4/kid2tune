@@ -86,7 +86,8 @@ git clone https://github.com/hannskanns4/kid2tune.git /tmp/kid2tune && sudo bash
 2. Create temporary swap (1 GB, for Pi Zero 2W with 512 MB RAM)
 3. Enable I2C + SPI in `/boot/firmware/config.txt`
 4. Configure USB sound card as default audio
-5. Download and install Lyrion Music Server
+5. Install the latest stable Lyrion Music Server package for the detected architecture
+  (or update an older `lyrionmusicserver` package)
 6. Install Squeezelite (after LMS to avoid OOM on Pi Zero 2W)
 7. Create Python venv at `/opt/lms-controller/venv`
 8. Copy app files, templates, language files to `/opt/lms-controller/`
