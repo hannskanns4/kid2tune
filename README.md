@@ -404,8 +404,10 @@ LMS plugin updates:
 - **Check for updates** refreshes APT metadata, simulates a Debian package
   upgrade, and checks the latest stable LMS release. The preview lists package
   versions and held-back packages.
-- **Install Debian packages** updates available non-LMS packages only. It does
-  not remove packages, run a full distribution upgrade, or reboot the box.
+- **Install Debian packages** uses APT's safe upgrade operation; packages that
+  would require removals or new dependencies are held back. If APT manages the
+  LMS package, it is updated in this transaction. It does not run a full
+  distribution upgrade or reboot the box.
   Command output is shown while the job runs; brief Wi-Fi interruptions are
   retried. Do not disconnect power during any update.
 - **Update LMS core** uses a newer configured APT candidate when available;

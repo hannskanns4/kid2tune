@@ -7,9 +7,9 @@ Versioning: **X.Y.Z** — X = major, Y = feature, Z = bugfix.
 
 ### Added
 - Debian-Systempakete und den LMS-Server-Core getrennt in den Einstellungen
-  prüfen und aktualisieren; APT-Vorschau, Fortschrittsstatus und kein
-  automatischer Systemneustart. CLI-Ausgaben werden live angezeigt und der
-  Status über kurze Netzwerkunterbrechungen hinweg erneut abgefragt.
+  prüfen und aktualisieren; APT-verwaltete LMS-Pakete laufen mit der sicheren
+  Debian-Transaktion, lokale LMS-Updates bleiben separat. APT-Vorschau,
+  Live-CLI-Ausgabe und kein automatischer Systemneustart.
 - Installer wählt LMS Stable-Version und Architektur über die offizielle
   Update-Metadatenquelle, prüft den Paket-Hash und aktualisiert ältere
   `lyrionmusicserver`-Installationen.

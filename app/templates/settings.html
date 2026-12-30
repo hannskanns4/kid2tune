@@ -233,9 +233,11 @@ const SYSTEM_UPDATE_TEXT = {
   confirmLms: {{ t("system_update.confirm_lms")|tojson }},
   checkComplete: {{ t("system_update.check_complete")|tojson }},
   noDebian: {{ t("system_update.no_debian")|tojson }},
+  lmsAptOnly: {{ t("system_update.lms_apt_only")|tojson }},
   debianAvailable: {{ t("system_update.debian_available")|tojson }},
   lmsCurrent: {{ t("system_update.lms_current")|tojson }},
   lmsAvailable: {{ t("system_update.lms_available")|tojson }},
+  lmsViaDebian: {{ t("system_update.lms_via_debian")|tojson }},
   lmsError: {{ t("system_update.lms_error")|tojson }},
   heldBack: {{ t("system_update.held_back")|tojson }},
   rebootRequired: {{ t("system_update.reboot_required")|tojson }},
@@ -440,15 +442,18 @@ function pollSystemUpdate(){
     if(d.phase === 'complete' && d.action === 'check' && d.result){
       const debian = d.result.debian || {};
       const packages = debian.updates || [];
+      const lmsApt = debian.lms_package_updates || [];
       const lms = d.result.lms_core || {};
       const lines = d.output ? [d.output] : [];
       status.textContent = SYSTEM_UPDATE_TEXT.checkComplete;
       lines.push(packages.length
         ? SYSTEM_UPDATE_TEXT.debianAvailable.replace('{count}', packages.length)
-        : SYSTEM_UPDATE_TEXT.noDebian);
+        : (lmsApt.length ? SYSTEM_UPDATE_TEXT.lmsAptOnly : SYSTEM_UPDATE_TEXT.noDebian));
       packages.forEach(p => lines.push('  ' + p.name + ': ' + p.current + ' -> ' + p.available));
       if(lms.error){
         lines.push(SYSTEM_UPDATE_TEXT.lmsError.replace('{error}', lms.error));
+      } else if(lms.update_available && lms.source === 'apt'){
+        lines.push(SYSTEM_UPDATE_TEXT.lmsViaDebian.replace('{version}', lms.available));
       } else if(lms.update_available){
         lines.push(SYSTEM_UPDATE_TEXT.lmsAvailable
           .replace('{current}', lms.installed)
@@ -457,12 +462,11 @@ function pollSystemUpdate(){
       } else {
         lines.push(SYSTEM_UPDATE_TEXT.lmsCurrent.replace('{version}', lms.installed || 'unknown'));
       }
-      const lmsApt = debian.lms_package_updates || [];
       lmsApt.forEach(p => lines.push('LMS APT: ' + p.current + ' -> ' + p.available));
       if(debian.held_back && debian.held_back.length){
         lines.push(SYSTEM_UPDATE_TEXT.heldBack.replace('{packages}', debian.held_back.join(', ')));
       }
-      btnDebian.disabled = packages.length === 0;
+      btnDebian.disabled = packages.length === 0 && lmsApt.length === 0;
       details.textContent = lines.join('\n');
       details.style.display = '';
       return;
