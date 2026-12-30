@@ -2578,7 +2578,7 @@ def _auto_standby_loop():
     """Periodically checks whether auto standby should be triggered."""
     import time as _t
     global _last_active_time
-    _last_active_time = _t.time()
+    _last_active_time = _t.monotonic()
 
     while True:
         try:
@@ -2592,16 +2592,16 @@ def _auto_standby_loop():
             try:
                 status = lms_client.get_status()
                 if status.get("mode") == "play":
-                    _last_active_time = _t.time()
+                    _last_active_time = _t.monotonic()
             except Exception:
                 pass
 
-            idle_seconds = _t.time() - _last_active_time
+            idle_seconds = _t.monotonic() - _last_active_time
             if idle_seconds >= minutes * 60:
                 logging.getLogger("WEB").info(
                     f"Auto standby: {minutes} min idle – entering deep standby.")
                 standby_manager.enter_standby()
-                _last_active_time = _t.time()  # Reset after wake
+                _last_active_time = _t.monotonic()  # Reset after wake
         except Exception as e:
             logging.getLogger("WEB").error(f"Auto standby error: {e}")
         _t.sleep(30)
