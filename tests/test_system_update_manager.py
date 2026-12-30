@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from subprocess import CompletedProcess
@@ -151,6 +152,32 @@ class LmsVersionTests(unittest.TestCase):
         self.assertEqual(result["available"], "9.1.1")
         self.assertEqual(result["source"], "lms-updater")
         self.assertTrue(result["update_available"])
+
+    def test_cached_arm_deb_filename_with_arch_separator_is_accepted(self):
+        with tempfile.TemporaryDirectory() as cache_dir:
+            path = Path(cache_dir) / "lyrionmusicserver_9.1.1_arm.deb"
+            path.touch()
+            html = (
+                '<a href="/updateinfo.html?installerFile='
+                + str(path)
+                + '">Install instructions</a>'
+            )
+            with (
+                patch.object(system_update_manager, "LMS_UPDATE_CACHE_DIR", cache_dir),
+                patch.object(system_update_manager, "_lms_update_page", return_value=html),
+                patch.object(
+                    system_update_manager, "_deb_fields",
+                    return_value=("lyrionmusicserver", "9.1.1", "all"),
+                ),
+                patch.object(
+                    system_update_manager, "_run",
+                    return_value=CompletedProcess([], 0, "arm64", ""),
+                ),
+                patch.object(system_update_manager, "_debian_version_greater", return_value=True),
+            ):
+                result = system_update_manager._cached_lms_package("lyrionmusicserver", "9.1.0")
+
+        self.assertEqual(result, {"path": str(path), "version": "9.1.1"})
 
     def test_apt_managed_lms_core_uses_debian_action(self):
         preview = {

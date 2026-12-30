@@ -222,7 +222,7 @@ def _cached_lms_package(package: str, installed: str):
             continue
         if os.path.realpath(os.path.dirname(path)) != cache_dir:
             continue
-        if not re.fullmatch(re.escape(package) + r"_[A-Za-z0-9.+~-]+\.deb", os.path.basename(path)):
+        if not re.fullmatch(re.escape(package) + r"_[A-Za-z0-9._+~-]+\.deb", os.path.basename(path)):
             continue
         deb_package, deb_version, deb_arch = _deb_fields(path)
         if deb_package != package:
