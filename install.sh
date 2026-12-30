@@ -355,7 +355,7 @@ else
 fi
 chmod 600 "$APP_DIR/config.json"
 
-# Bootstrap a random AP password, adult-area PIN and box-cluster secret.
+# Bootstrap an AP password, the default adult-area PIN and box-cluster secret.
 # Existing PINs/secrets are preserved; generated values are printed once below.
 BOOTSTRAP="$("$PYTHON" - "$APP_DIR" "$AP_PASSWORD" <<'PY'
 import os
@@ -369,7 +369,7 @@ cfg = config_manager.read_config()
 sec = cfg.get("security", {})
 pin = ""
 if not (sec.get("pin_hash") and sec.get("pin_salt")):
-    pin = f"{secrets.randbelow(900000) + 100000:06d}"
+    pin = "1234"
     security_manager.set_pin(pin)
     security_manager.set_enabled(True)
 

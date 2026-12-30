@@ -639,6 +639,26 @@
     "restarting": "Starte LMS neu...",
     "restart_started": "LMS-Server wird neu gestartet."
   },
+  "system_update": {
+    "title": "Debian- und LMS-Core-Updates",
+    "desc": "Systempakete und LMS-Core werden getrennt geprüft und aktualisiert. Es erfolgt kein automatischer Neustart.",
+    "check": "Updates prüfen",
+    "checking": "Prüfe verfügbare Updates...",
+    "confirm_debian": "Verfügbare Debian-Systempakete jetzt aktualisieren? Zurückgehaltene Pakete und LMS-Core werden separat behandelt.",
+    "confirm_lms": "Den LMS-Server-Core aktualisieren? Der LMS-Dienst wird danach neu gestartet.",
+    "check_complete": "Update-Prüfung abgeschlossen.",
+    "no_debian": "Keine Debian-Paketupdates verfügbar.",
+    "debian_available": "Debian-Paketupdates verfügbar: {count}",
+    "debian": "Debian-Pakete installieren",
+    "lms_current": "LMS-Core ist aktuell ({version}).",
+    "lms_available": "LMS-Core-Update verfügbar: {current} → {available}",
+    "lms_error": "LMS-Core-Prüfung fehlgeschlagen: {error}",
+    "lms": "LMS-Core aktualisieren",
+    "held_back": "Zurückgehaltene Pakete: {packages}",
+    "reboot_required": "Ein Systemneustart wird benötigt; er wird nicht automatisch ausgeführt.",
+    "pin_required": "Aktiviere zuerst den PIN-Schutz für Update-Aktionen.",
+    "request_error": "Update-Fehler: {error}"
+  },
   "boot": {
     "title": "Boot-Zeiten (letzter Cold-Boot)",
     "desc": "Sekunden ab Power-On bis jeder Service einsatzbereit war. Wird beim Booten automatisch erfasst.",

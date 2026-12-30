@@ -26,6 +26,7 @@ Raspberry Pi-based RFID music box for kids — place a card, play a tune. Contro
 - **Auto update check** — LCD shows "Update available" when a new version is on GitHub
 - **LCD system status** — LMS, Spotify, buttons, RFID, WiFi at a glance
 - **Git updates** — one-click update from GitHub, always clickable
+- **System updates** — check and install Debian packages and the LMS server core separately
 - **OTA updates** — distribute code updates to all boxes on the network
 - **Multi-language** — UI available in German and English, easily extensible via JSON files
 - **RAM optimized** — 3 instead of 6 processes, ~45 MB RAM savings
@@ -100,10 +101,12 @@ The box is accessible at:
 - **Web UI**: `http://<hostname or IP>` (port 80)
 - **LMS Web UI**: `http://<hostname or IP>:9000`
 
-The installer creates a random AP password, enables adult-area PIN protection,
-and creates a box-cluster secret. Save the PIN and cluster secret printed at
-the end of installation. To enable box-to-box updates and multiroom on another
-box, set the same cluster secret there:
+The installer creates a random AP password, enables adult-area PIN protection
+with the changeable initial PIN `1234`, and creates a box-cluster secret.
+Existing PINs are preserved when updating an installation. Change the PIN in
+Settings after setup, and save the cluster secret printed at the end of
+installation. To enable box-to-box updates and multiroom on another box, set
+the same cluster secret there:
 
 ```bash
 sudo python3 /opt/lms-controller/pin_tool.py cluster-set '<shared-secret>'
@@ -146,6 +149,7 @@ WiFi + Bluetooth run as threads in `lms-web`, LCD + buttons run together in `lms
 | `multiroom_manager.py`| Multi-room synchronization                      |
 | `standby_manager.py`  | Deep standby (stop services, ro filesystem)     |
 | `update_manager.py`   | Git-based update system                         |
+| `system_update_manager.py` | Debian package and LMS core update jobs    |
 | `i18n.py`             | Internationalization (JSON-based translations)  |
 
 ### Data flow
@@ -336,7 +340,7 @@ Main configuration in `/opt/lms-controller/config.json`:
 
 ```json
 {
-  "version": "2.14.2",
+  "version": "2.15.0",
   "language": "de",
   "lms_host": "localhost",
   "lms_port": 9000,
@@ -390,6 +394,28 @@ Via the web UI: **Settings -> Software Update**
 `config.json` is **never** overwritten during updates.
 
 The LCD automatically checks for updates every 30 minutes and displays "Update available" on the idle screen.
+
+### Debian system packages and LMS core
+
+The Settings page keeps these updates separate from the kid2tune Git update and
+LMS plugin updates:
+
+- **Check for updates** refreshes APT metadata, simulates a Debian package
+  upgrade, and checks the latest stable LMS release. The preview lists package
+  versions and held-back packages.
+- **Install Debian packages** updates available non-LMS packages only. It does
+  not remove packages, run a full distribution upgrade, or reboot the box.
+- **Update LMS core** uses a newer configured APT candidate when available;
+  otherwise it downloads the stable `.deb` from the official LMS Community
+  source. LMS preferences are backed up and the LMS service is restarted after
+  installation.
+- **LMS plugins** remain a separate update action. Debian or LMS updates that
+  require a system reboot are reported, but the reboot is never automatic.
+
+The update actions require PIN protection to be enabled and the adult area to
+be unlocked. Fresh installations use the initial PIN `1234`; change it in
+Settings before exposing the box to an untrusted network. The web service runs
+as root to manage system packages, so never expose its web port publicly.
 
 ### Manual via SSH
 

@@ -35,6 +35,7 @@ import bluetooth_manager
 import multiroom_manager
 import standby_manager
 import update_manager
+import system_update_manager
 import play_history
 import lms_plugins
 import i18n
@@ -2293,6 +2294,30 @@ def api_player_restart():
 
 
 # ── LMS Plugin Updates (one-click) ──────────────────────────────────────────
+
+@app.route("/api/system-updates/<action>", methods=["POST"])
+@require_adult
+def api_system_update_start(action):
+    """Starts a serialized Debian, LMS-core, or update-check job."""
+    import security_manager
+    if not security_manager.is_enabled():
+        return jsonify({"ok": False, "message": i18n.t("system_update.pin_required")}), 403
+    if action not in {"check", "debian", "lms"}:
+        return jsonify({"ok": False, "message": "Unknown update action."}), 404
+    started, status = system_update_manager.start_job(action)
+    status["ok"] = started
+    return jsonify(status), 202 if started else 409
+
+
+@app.route("/api/system-updates/status")
+@require_adult
+def api_system_update_status():
+    """Returns the currently running or most recently completed update job."""
+    import security_manager
+    if not security_manager.is_enabled():
+        return jsonify({"ok": False, "message": i18n.t("system_update.pin_required")}), 403
+    return jsonify(system_update_manager.get_status())
+
 
 @app.route("/api/lms/plugins/check")
 def api_lms_plugins_check():

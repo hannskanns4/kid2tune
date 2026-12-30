@@ -1,0 +1,138 @@
+import sys
+import unittest
+from pathlib import Path
+from subprocess import CompletedProcess
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+import system_update_manager
+
+
+class AptSimulationTests(unittest.TestCase):
+    def test_parse_apt_simulation_updates_and_held_packages(self):
+        output = """The following packages will be upgraded:
+  base-files curl lyrionmusicserver
+The following packages have been kept back:
+  linux-image-rpi-v8
+Inst base-files [12.4] (12.6 Debian:stable [arm64])
+Inst curl [8.4.0] (8.5.0 Debian:stable [arm64])
+Inst lyrionmusicserver [9.0.0-1] (9.1.0-1 local-deb [all])
+"""
+
+        result = system_update_manager.parse_apt_simulation(output)
+
+        self.assertEqual(result["updates"], [
+            {"name": "base-files", "current": "12.4", "available": "12.6"},
+            {"name": "curl", "current": "8.4.0", "available": "8.5.0"},
+            {
+                "name": "lyrionmusicserver",
+                "current": "9.0.0-1",
+                "available": "9.1.0-1",
+            },
+        ])
+        self.assertEqual(result["held_back"], ["linux-image-rpi-v8"])
+
+    @patch.object(system_update_manager, "_require_root")
+    @patch.object(system_update_manager, "_require_healthy_dpkg")
+    @patch.object(system_update_manager, "_run")
+    def test_apt_preview_keeps_lms_package_separate(self, run, _audit, _root):
+        run.side_effect = [
+            CompletedProcess([], 0, "updated", ""),
+            CompletedProcess([], 0, (
+                "Inst curl [8.4.0] (8.5.0 Debian:stable)\n"
+                "Inst lyrionmusicserver [9.0.0-1] (9.1.0-1 local)\n"
+            ), ""),
+        ]
+
+        result = system_update_manager._apt_simulation()
+
+        self.assertEqual([item["name"] for item in result["updates"]], ["curl"])
+        self.assertEqual(
+            [item["name"] for item in result["lms_package_updates"]],
+            ["lyrionmusicserver"],
+        )
+
+    @patch.object(system_update_manager.os.path, "exists", return_value=False)
+    @patch.object(system_update_manager, "_run")
+    @patch.object(system_update_manager, "_apt_simulation")
+    def test_debian_install_excludes_lms_core_packages(self, simulation, run, _exists):
+        simulation.return_value = {
+            "updates": [
+                {"name": "curl"},
+                {"name": "lyrionmusicserver"},
+                {"name": "bad;command"},
+            ],
+            "held_back": [],
+        }
+        run.return_value = CompletedProcess([], 0, "installed", "")
+
+        result = system_update_manager._apply_debian_updates()
+
+        command = run.call_args.args[0]
+        self.assertIn("--only-upgrade", command)
+        self.assertIn("--no-remove", command)
+        self.assertEqual(command[-1], "curl")
+        self.assertNotIn("lyrionmusicserver", command)
+        self.assertNotIn("bad;command", command)
+        self.assertEqual(result["updated"], ["curl"])
+
+
+class LmsVersionTests(unittest.TestCase):
+    def test_version_tuple_accepts_release_tags_and_debian_versions(self):
+        self.assertEqual(system_update_manager.version_tuple("v9.1.0"), (9, 1, 0))
+        self.assertEqual(
+            system_update_manager.version_tuple("9.1.0-1771315634"), (9, 1, 0)
+        )
+        self.assertIsNone(system_update_manager.version_tuple("unknown"))
+
+    @patch.object(system_update_manager, "_latest_lms_release")
+    @patch.object(system_update_manager, "_debian_version_greater", return_value=True)
+    @patch.object(
+        system_update_manager, "_installed_lms_package",
+        return_value=("lyrionmusicserver", "9.1.0-1"),
+    )
+    def test_lms_check_prefers_newer_apt_candidate(self, _installed, _compare, latest):
+        result = system_update_manager._check_lms_core([
+            {"name": "lyrionmusicserver", "available": "9.1.1-1"},
+        ])
+
+        self.assertEqual(result["source"], "apt")
+        self.assertEqual(result["available"], "9.1.1-1")
+        self.assertTrue(result["update_available"])
+        latest.assert_not_called()
+
+    def test_lms_core_apt_update_is_scoped_and_non_removing(self):
+        run = unittest.mock.Mock(side_effect=[
+            CompletedProcess([], 0, "installed", ""),
+            CompletedProcess([], 0, "restarted", ""),
+        ])
+        preview = {
+            "lms_package_updates": [
+                {"name": "lyrionmusicserver", "available": "9.1.1-1"},
+            ],
+        }
+        with (
+            patch.object(system_update_manager, "_require_root"),
+            patch.object(system_update_manager, "_require_healthy_dpkg"),
+            patch.object(
+                system_update_manager, "_installed_lms_package",
+                return_value=("lyrionmusicserver", "9.1.0-1"),
+            ),
+            patch.object(system_update_manager, "_apt_simulation", return_value=preview),
+            patch.object(system_update_manager, "_debian_version_greater", return_value=True),
+            patch.object(system_update_manager, "_run", run),
+        ):
+            result = system_update_manager._apply_lms_core_update()
+
+        install_command = run.call_args_list[0].args[0]
+        self.assertIn("--only-upgrade", install_command)
+        self.assertIn("--no-remove", install_command)
+        self.assertEqual(install_command[-1], "lyrionmusicserver")
+        self.assertEqual(run.call_args_list[1].args[0], [
+            "systemctl", "restart", "lyrionmusicserver",
+        ])
+        self.assertIn("9.1.1-1", result["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()

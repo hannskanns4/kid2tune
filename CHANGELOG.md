@@ -3,6 +3,15 @@
 All notable changes to this project are documented here.
 Versioning: **X.Y.Z** — X = major, Y = feature, Z = bugfix.
 
+## [2.15.0] – 2026-12-30
+
+### Added
+- Debian-Systempakete und den LMS-Server-Core getrennt in den Einstellungen
+  prüfen und aktualisieren; APT-Vorschau, Fortschrittsstatus und kein
+  automatischer Systemneustart.
+- Neue Installationen erhalten den änderbaren Start-PIN `1234`; vorhandene
+  PINs werden nicht überschrieben.
+
 ## [2.14.2] – 2026-11-23
 
 ### Fixed

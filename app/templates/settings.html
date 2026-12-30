@@ -147,6 +147,24 @@
 
     <hr class="my-3">
 
+    <h6>{{ t("system_update.title") }}</h6>
+    <p class="text-muted small mb-2">{{ t("system_update.desc") }}</p>
+    <div class="d-flex gap-2 flex-wrap align-items-center">
+      <button class="btn btn-outline-primary" onclick="startSystemUpdate('check')" id="btn-system-check">
+        {{ t("system_update.check") }}
+      </button>
+      <button class="btn btn-outline-success" onclick="startSystemUpdate('debian')" id="btn-system-debian" disabled>
+        {{ t("system_update.debian") }}
+      </button>
+      <button class="btn btn-outline-success" onclick="startSystemUpdate('lms')" id="btn-system-lms" disabled>
+        {{ t("system_update.lms") }}
+      </button>
+      <span id="system-update-status" class="text-muted small" aria-live="polite"></span>
+    </div>
+    <pre id="system-update-details" class="small mt-2 mb-0" style="white-space:pre-wrap;display:none;"></pre>
+
+    <hr class="my-3">
+
     <!-- LMS Plugins -->
     <h6 class="mt-2">&#127911; {{ t("lms.plugins_title") }}</h6>
     <p class="text-muted small mb-2" id="lms-plugins-status">{{ t("lms.plugins_checking") }}</p>
@@ -208,6 +226,20 @@ const MSG_LMS_WORKING   = {{ t("lms.plugins_working")|tojson }};
 const MSG_LMS_RESTART_CONFIRM = {{ t("lms.confirm_restart")|tojson }};
 const MSG_LMS_RESTARTING = {{ t("lms.restarting")|tojson }};
 const MSG_LMS_RESTART   = {{ t("lms.restart")|tojson }};
+const SYSTEM_UPDATE_TEXT = {
+  check: {{ t("system_update.checking")|tojson }},
+  confirmDebian: {{ t("system_update.confirm_debian")|tojson }},
+  confirmLms: {{ t("system_update.confirm_lms")|tojson }},
+  checkComplete: {{ t("system_update.check_complete")|tojson }},
+  noDebian: {{ t("system_update.no_debian")|tojson }},
+  debianAvailable: {{ t("system_update.debian_available")|tojson }},
+  lmsCurrent: {{ t("system_update.lms_current")|tojson }},
+  lmsAvailable: {{ t("system_update.lms_available")|tojson }},
+  lmsError: {{ t("system_update.lms_error")|tojson }},
+  heldBack: {{ t("system_update.held_back")|tojson }},
+  rebootRequired: {{ t("system_update.reboot_required")|tojson }},
+  requestError: {{ t("system_update.request_error")|tojson }}
+};
 const MSG_PLAYER_RESTARTING = {{ t("settings.player_restarting")|tojson }};
 
 // Update hostname preview live
@@ -366,6 +398,93 @@ function doGitUpdateAll(){
 }
 
 // ── LMS Plugin Updates ─────────────────────────────────────────────────────
+function setSystemUpdateButtons(disabled){
+  ['btn-system-check','btn-system-debian','btn-system-lms'].forEach(id => {
+    document.getElementById(id).disabled = disabled;
+  });
+}
+function pollSystemUpdate(){
+  fetch('/api/system-updates/status').then(r => r.json()).then(d => {
+    const status = document.getElementById('system-update-status');
+    const details = document.getElementById('system-update-details');
+    const btnDebian = document.getElementById('btn-system-debian');
+    const btnLms = document.getElementById('btn-system-lms');
+    if(d.running){
+      setSystemUpdateButtons(true);
+      status.textContent = d.message || SYSTEM_UPDATE_TEXT.check;
+      setTimeout(pollSystemUpdate, 1500);
+      return;
+    }
+    document.getElementById('btn-system-check').disabled = false;
+    btnDebian.disabled = true;
+    btnLms.disabled = true;
+    if(d.phase === 'complete' && d.action === 'check' && d.result){
+      const debian = d.result.debian || {};
+      const packages = debian.updates || [];
+      const lms = d.result.lms_core || {};
+      const lines = [];
+      status.textContent = SYSTEM_UPDATE_TEXT.checkComplete;
+      lines.push(packages.length
+        ? SYSTEM_UPDATE_TEXT.debianAvailable.replace('{count}', packages.length)
+        : SYSTEM_UPDATE_TEXT.noDebian);
+      packages.forEach(p => lines.push('  ' + p.name + ': ' + p.current + ' -> ' + p.available));
+      if(lms.error){
+        lines.push(SYSTEM_UPDATE_TEXT.lmsError.replace('{error}', lms.error));
+      } else if(lms.update_available){
+        lines.push(SYSTEM_UPDATE_TEXT.lmsAvailable
+          .replace('{current}', lms.installed)
+          .replace('{available}', lms.available));
+        btnLms.disabled = false;
+      } else {
+        lines.push(SYSTEM_UPDATE_TEXT.lmsCurrent.replace('{version}', lms.installed || 'unknown'));
+      }
+      const lmsApt = debian.lms_package_updates || [];
+      lmsApt.forEach(p => lines.push('LMS APT: ' + p.current + ' -> ' + p.available));
+      if(debian.held_back && debian.held_back.length){
+        lines.push(SYSTEM_UPDATE_TEXT.heldBack.replace('{packages}', debian.held_back.join(', ')));
+      }
+      btnDebian.disabled = packages.length === 0;
+      details.textContent = lines.join('\n');
+      details.style.display = '';
+      return;
+    }
+    if(d.phase === 'failed'){
+      status.textContent = SYSTEM_UPDATE_TEXT.requestError.replace('{error}', d.error || d.message || '');
+      details.textContent = '';
+      details.style.display = 'none';
+      return;
+    }
+    if(d.phase === 'complete'){
+      status.textContent = d.message || SYSTEM_UPDATE_TEXT.checkComplete;
+      const lines = [];
+      if(d.result && d.result.reboot_required) lines.push(SYSTEM_UPDATE_TEXT.rebootRequired);
+      if(d.result && d.result.backup) lines.push('LMS prefs backup: ' + d.result.backup);
+      details.textContent = lines.join('\n');
+      details.style.display = lines.length ? '' : 'none';
+      return;
+    }
+  }).catch(e => {
+    document.getElementById('system-update-status').textContent =
+      SYSTEM_UPDATE_TEXT.requestError.replace('{error}', e);
+  });
+}
+function startSystemUpdate(action){
+  if(action === 'debian' && !confirm(SYSTEM_UPDATE_TEXT.confirmDebian)) return;
+  if(action === 'lms' && !confirm(SYSTEM_UPDATE_TEXT.confirmLms)) return;
+  setSystemUpdateButtons(true);
+  document.getElementById('system-update-status').textContent = SYSTEM_UPDATE_TEXT.check;
+  fetch('/api/system-updates/' + action, {method:'POST'})
+    .then(r => r.json().then(d => ({response:r, data:d})))
+    .then(({response, data}) => {
+      if(!response.ok && !data.running) throw new Error(data.message || response.statusText);
+      pollSystemUpdate();
+    }).catch(e => {
+      setSystemUpdateButtons(false);
+      document.getElementById('system-update-status').textContent =
+        SYSTEM_UPDATE_TEXT.requestError.replace('{error}', e);
+    });
+}
+
 function checkLmsPlugins(){
   fetch('/api/lms/plugins/check').then(r => r.json()).then(d => {
     const status = document.getElementById('lms-plugins-status');

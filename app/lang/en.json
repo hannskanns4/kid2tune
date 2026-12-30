@@ -639,6 +639,26 @@
     "restarting": "Restarting LMS...",
     "restart_started": "LMS server is restarting."
   },
+  "system_update": {
+    "title": "Debian and LMS core updates",
+    "desc": "System packages and the LMS core are checked and updated separately. No automatic reboot is performed.",
+    "check": "Check for updates",
+    "checking": "Checking for available updates...",
+    "confirm_debian": "Install available Debian system package updates now? Held-back packages and the LMS core are handled separately.",
+    "confirm_lms": "Update the LMS server core? The LMS service will restart afterwards.",
+    "check_complete": "Update check complete.",
+    "no_debian": "No Debian package updates are available.",
+    "debian_available": "Debian package updates available: {count}",
+    "debian": "Install Debian packages",
+    "lms_current": "LMS core is up to date ({version}).",
+    "lms_available": "LMS core update available: {current} → {available}",
+    "lms_error": "LMS core check failed: {error}",
+    "lms": "Update LMS core",
+    "held_back": "Held-back packages: {packages}",
+    "reboot_required": "A system reboot is required; it will not be performed automatically.",
+    "pin_required": "Enable PIN protection before using update actions.",
+    "request_error": "Update error: {error}"
+  },
   "boot": {
     "title": "Boot times (last cold boot)",
     "desc": "Seconds from power-on until each service was ready. Recorded automatically at boot.",
