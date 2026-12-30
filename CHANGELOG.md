@@ -3,6 +3,16 @@
 All notable changes to this project are documented here.
 Versioning: **X.Y.Z** — X = major, Y = feature, Z = bugfix.
 
+## [2.16.0] – 2026-12-30
+
+### Fixed
+- Debian updates now use APT's safe upgrade resolver, which holds back packages
+  requiring removals instead of aborting the whole update.
+- LMS Core detection parses the package metadata and uses the update package
+  staged by LMS itself; APT-managed LMS packages are handled by the Debian job.
+- Update output is streamed to Settings, transient network interruptions are
+  retried, and the UI warns against disconnecting power during updates.
+
 ## [2.15.0] – 2026-12-30
 
 ### Added

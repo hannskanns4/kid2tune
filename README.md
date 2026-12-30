@@ -341,7 +341,7 @@ Main configuration in `/opt/lms-controller/config.json`:
 
 ```json
 {
-  "version": "2.15.0",
+  "version": "2.16.0",
   "language": "de",
   "lms_host": "localhost",
   "lms_port": 9000,
