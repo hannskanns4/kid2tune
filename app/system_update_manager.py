@@ -1,31 +1,25 @@
 """Debian package and Lyrion Music Server core updates."""
-import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import tarfile
-import tempfile
 import threading
 import time
 import uuid
+from html.parser import HTMLParser
+from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
 log = logging.getLogger(__name__)
 
 LMS_PACKAGES = ("lyrionmusicserver", "logitechmediaserver")
-LMS_RELEASE_API = "https://api.github.com/repos/LMS-Community/slimserver/releases/latest"
-LMS_DEB_URL = (
-    "https://downloads.lms-community.org/LyrionMusicServer_v{version}/"
-    "lyrionmusicserver_{version}_all.deb"
-)
+LMS_UPDATE_CACHE_DIR = "/var/lib/squeezeboxserver/cache/updates"
 _VERSION_RE = re.compile(r"(?:^|[^0-9])v?(\d+)\.(\d+)\.(\d+)")
 _APT_PACKAGE_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]*$")
 _APT_UPDATE_RE = re.compile(
     r"^Inst\s+(\S+)(?:\s+\[([^\]]+)\])?\s+\(([^\s)]+)", re.MULTILINE
 )
-_MAX_DEB_SIZE = 512 * 1024 * 1024
 _JOB_LOCK = threading.Lock()
 _STATE_LOCK = threading.Lock()
 _STATE = {
@@ -40,6 +34,25 @@ _STATE = {
 
 class UpdateError(RuntimeError):
     """An update operation could not safely continue."""
+
+
+class _InstallerLinkParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.paths = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() != "a":
+            return
+        href = dict(attrs).get("href", "")
+        self.paths.extend(parse_qs(urlparse(href).query).get("installerFile", []))
+
+
+def parse_lms_installer_paths(html: str) -> list:
+    """Extract installer paths linked by LMS's update-information page."""
+    parser = _InstallerLinkParser()
+    parser.feed(html)
+    return list(dict.fromkeys(parser.paths))
 
 
 def parse_apt_simulation(output: str) -> dict:
@@ -128,25 +141,53 @@ def _installed_lms_package():
     return None, ""
 
 
-def _latest_lms_release():
-    request = Request(
-        LMS_RELEASE_API,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "kid2tune-updater",
-        },
-    )
+def _lms_update_page():
     try:
+        import config_manager
+        port = int(config_manager.read_config().get("lms_port", 9000))
+        if not 1 <= port <= 65535:
+            raise ValueError("invalid LMS port")
+        request = Request(
+            f"http://127.0.0.1:{port}/updateinfo.html",
+            headers={"User-Agent": "kid2tune-updater"},
+        )
         with urlopen(request, timeout=20) as response:
-            payload = json.loads(response.read(1_000_000).decode("utf-8"))
+            html = response.read(4_000_001)
     except Exception as exc:
-        raise UpdateError(f"Could not check the official LMS release: {exc}") from exc
-    version = str(payload.get("tag_name", "")).lstrip("v")
-    if version_tuple(version) is None:
-        raise UpdateError("The official LMS release returned an invalid version.")
-    if payload.get("draft") or payload.get("prerelease"):
-        raise UpdateError("The official LMS release is not a stable release.")
-    return version
+        raise UpdateError(f"Could not read the LMS update page: {exc}") from exc
+    if len(html) > 4_000_000:
+        raise UpdateError("The LMS update page is unexpectedly large.")
+    return html.decode("utf-8", errors="replace")
+
+
+def _cached_lms_package(package: str, installed: str):
+    """Find and validate the newer package staged by LMS's own updater."""
+    page = _lms_update_page()
+    cache_dir = os.path.realpath(LMS_UPDATE_CACHE_DIR)
+    candidates = []
+    for path in parse_lms_installer_paths(page):
+        if not os.path.isabs(path) or os.path.islink(path) or not os.path.isfile(path):
+            continue
+        if os.path.realpath(os.path.dirname(path)) != cache_dir:
+            continue
+        if not re.fullmatch(re.escape(package) + r"_[A-Za-z0-9.+~-]+\.deb", os.path.basename(path)):
+            continue
+        deb_package, deb_version, deb_arch = _deb_fields(path)
+        if deb_package != package:
+            continue
+        architecture = _run(["dpkg", "--print-architecture"], timeout=15)
+        if architecture.returncode != 0 or deb_arch not in ("all", architecture.stdout.strip()):
+            continue
+        if _debian_version_greater(deb_version, installed):
+            candidates.append({"path": path, "version": deb_version})
+
+    if not candidates:
+        return None
+    newest = candidates[0]
+    for candidate in candidates[1:]:
+        if _debian_version_greater(candidate["version"], newest["version"]):
+            newest = candidate
+    return newest
 
 
 def _check_lms_core(apt_updates=None):
@@ -174,14 +215,13 @@ def _check_lms_core(apt_updates=None):
             "update_available": True,
         }
 
-    latest = _latest_lms_release()
-    latest_version = version_tuple(latest)
+    cached = _cached_lms_package(package, installed)
     return {
         "package": package,
         "installed": installed,
-        "available": latest,
-        "source": "official-release",
-        "update_available": latest_version > installed_version,
+        "available": cached["version"] if cached else installed,
+        "source": "lms-updater",
+        "update_available": cached is not None,
     }
 
 
@@ -245,40 +285,16 @@ def _backup_lms_preferences():
     return backup_path
 
 
-def _download_lms_deb(version: str, directory: str):
-    url = LMS_DEB_URL.format(version=version)
-    request = Request(url, headers={"User-Agent": "kid2tune-updater"})
-    path = os.path.join(directory, "lyrionmusicserver.deb")
-    total = 0
-    try:
-        with urlopen(request, timeout=60) as response, open(path, "wb") as target:
-            while True:
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > _MAX_DEB_SIZE:
-                    raise UpdateError("The LMS package exceeds the allowed download size.")
-                target.write(chunk)
-    except UpdateError:
-        raise
-    except Exception as exc:
-        raise UpdateError(f"Could not download the official LMS package: {exc}") from exc
-    if total == 0:
-        raise UpdateError("The official LMS package download was empty.")
-    return path
-
-
 def _deb_fields(path: str):
     result = _run(
         ["dpkg-deb", "-f", path, "Package", "Version", "Architecture"],
         timeout=30,
     )
     if result.returncode != 0:
-        raise UpdateError("The downloaded LMS package is invalid: " + result.stderr[-1000:])
+        raise UpdateError("The LMS update package is invalid: " + result.stderr[-1000:])
     fields = result.stdout.splitlines()
     if len(fields) != 3:
-        raise UpdateError("The downloaded LMS package metadata is incomplete.")
+        raise UpdateError("The LMS update package metadata is incomplete.")
     return tuple(field.strip() for field in fields)
 
 
@@ -321,60 +337,42 @@ def _apply_lms_core_update():
             "installed": apt_candidate["available"],
         }
 
-    if package != "lyrionmusicserver":
-        raise UpdateError("Automatic upstream core updates require the lyrionmusicserver package.")
+    cached = _cached_lms_package(package, installed)
+    if not cached:
+        return {"message": "No newer LMS package is currently offered by the LMS updater."}
+    deb_path = cached["path"]
+    deb_version = cached["version"]
 
-    version = _latest_lms_release()
-    if version_tuple(version) <= version_tuple(installed):
-        return {"message": "The LMS server is already on the latest stable release."}
+    simulation = _run(
+        ["apt-get", "-s", "--no-install-recommends", "--no-remove", "install", deb_path],
+        timeout=180,
+    )
+    if simulation.returncode != 0 or re.search(r"^Remv\s", simulation.stdout, re.MULTILINE):
+        raise UpdateError("APT could not safely resolve the LMS update without removing packages.")
 
-    temp_dir = tempfile.mkdtemp(prefix="kid2tune-lms-update-", dir="/var/tmp")
-    os.chmod(temp_dir, 0o700)
-    try:
-        _set_state(phase="lms-download", message=f"Downloading LMS {version} from the official source.")
-        deb_path = _download_lms_deb(version, temp_dir)
-        deb_package, deb_version, deb_arch = _deb_fields(deb_path)
-        if deb_package != package:
-            raise UpdateError(f"Unexpected package in LMS download: {deb_package}.")
-        if version_tuple(deb_version) != version_tuple(version):
-            raise UpdateError("The LMS package version does not match the stable release tag.")
-        architecture = _run(["dpkg", "--print-architecture"], timeout=15)
-        if architecture.returncode != 0 or deb_arch not in ("all", architecture.stdout.strip()):
-            raise UpdateError(f"The LMS package architecture {deb_arch} is not supported on this box.")
-        if not _debian_version_greater(deb_version, installed):
-            return {"message": "The installed LMS package is already current."}
+    _set_state(phase="lms-backup", message="Backing up LMS preferences before installation.")
+    backup_path = _backup_lms_preferences()
+    _set_state(phase="lms-install", message=f"Installing LMS {deb_version}.")
+    install = _run(
+        [
+            "apt-get", "-y", "--no-install-recommends", "--no-remove",
+            "-o", "DPkg::Lock::Timeout=60", "install", deb_path,
+        ],
+        timeout=1800,
+    )
+    if install.returncode != 0:
+        raise UpdateError("LMS core update failed: " + (install.stderr or install.stdout)[-2500:])
 
-        simulation = _run(
-            ["apt-get", "-s", "--no-install-recommends", "--no-remove", "install", deb_path],
-            timeout=180,
-        )
-        if simulation.returncode != 0 or re.search(r"^Remv\s", simulation.stdout, re.MULTILINE):
-            raise UpdateError("APT could not safely resolve the LMS update without removing packages.")
-
-        _set_state(phase="lms-backup", message="Backing up LMS preferences before installation.")
-        backup_path = _backup_lms_preferences()
-        _set_state(phase="lms-install", message=f"Installing LMS {deb_version}.")
-        install = _run(
-            [
-                "apt-get", "-y", "--no-install-recommends", "--no-remove",
-                "-o", "DPkg::Lock::Timeout=60", "install", deb_path,
-            ],
-            timeout=1800,
-        )
-        if install.returncode != 0:
-            raise UpdateError("LMS core update failed: " + (install.stderr or install.stdout)[-2500:])
-
-        _set_state(phase="lms-restart", message="Restarting the LMS server.")
-        restart = _run(["systemctl", "restart", "lyrionmusicserver"], timeout=60)
-        if restart.returncode != 0:
-            raise UpdateError("LMS was installed, but its service restart failed: " + restart.stderr[-1500:])
-        return {
-            "message": f"LMS {deb_version} installed successfully.",
-            "installed": deb_version,
-            "backup": backup_path,
-        }
-    finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    _set_state(phase="lms-restart", message="Restarting the LMS server.")
+    service = "lyrionmusicserver" if package == "lyrionmusicserver" else "logitechmediaserver"
+    restart = _run(["systemctl", "restart", service], timeout=60)
+    if restart.returncode != 0:
+        raise UpdateError("LMS was installed, but its service restart failed: " + restart.stderr[-1500:])
+    return {
+        "message": f"LMS {deb_version} installed successfully.",
+        "installed": deb_version,
+        "backup": backup_path,
+    }
 
 
 def _set_state(**values):

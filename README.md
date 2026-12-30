@@ -406,9 +406,9 @@ LMS plugin updates:
 - **Install Debian packages** updates available non-LMS packages only. It does
   not remove packages, run a full distribution upgrade, or reboot the box.
 - **Update LMS core** uses a newer configured APT candidate when available;
-  otherwise it downloads the stable `.deb` from the official LMS Community
-  source. LMS preferences are backed up and the LMS service is restarted after
-  installation.
+  otherwise it uses the newer `.deb` staged in LMS's own update cache. The
+  package name, version and architecture are checked before installation. LMS
+  preferences are backed up and the LMS service is restarted afterwards.
 - **LMS plugins** remain a separate update action. Debian or LMS updates that
   require a system reboot are reported, but the reboot is never automatic.
 

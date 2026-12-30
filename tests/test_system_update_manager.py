@@ -85,13 +85,12 @@ class LmsVersionTests(unittest.TestCase):
         )
         self.assertIsNone(system_update_manager.version_tuple("unknown"))
 
-    @patch.object(system_update_manager, "_latest_lms_release")
     @patch.object(system_update_manager, "_debian_version_greater", return_value=True)
     @patch.object(
         system_update_manager, "_installed_lms_package",
         return_value=("lyrionmusicserver", "9.1.0-1"),
     )
-    def test_lms_check_prefers_newer_apt_candidate(self, _installed, _compare, latest):
+    def test_lms_check_prefers_newer_apt_candidate(self, _installed, _compare):
         result = system_update_manager._check_lms_core([
             {"name": "lyrionmusicserver", "available": "9.1.1-1"},
         ])
@@ -99,7 +98,33 @@ class LmsVersionTests(unittest.TestCase):
         self.assertEqual(result["source"], "apt")
         self.assertEqual(result["available"], "9.1.1-1")
         self.assertTrue(result["update_available"])
-        latest.assert_not_called()
+
+    def test_parse_lms_updateinfo_installer_link(self):
+        html = '''<dt>New version available.
+          <a href="/updateinfo.html?installerFile=/var/lib/squeezeboxserver/cache/updates/lyrionmusicserver_9.1.1_arm.deb">Instructions</a>
+        </dt>'''
+
+        self.assertEqual(
+            system_update_manager.parse_lms_installer_paths(html),
+            ["/var/lib/squeezeboxserver/cache/updates/lyrionmusicserver_9.1.1_arm.deb"],
+        )
+
+    @patch.object(system_update_manager, "_cached_lms_package")
+    @patch.object(
+        system_update_manager, "_installed_lms_package",
+        return_value=("lyrionmusicserver", "9.1.0"),
+    )
+    def test_lms_check_uses_cached_native_update(self, _installed, cached):
+        cached.return_value = {
+            "path": "/var/lib/squeezeboxserver/cache/updates/lyrionmusicserver_9.1.1_arm.deb",
+            "version": "9.1.1",
+        }
+
+        result = system_update_manager._check_lms_core()
+
+        self.assertEqual(result["available"], "9.1.1")
+        self.assertEqual(result["source"], "lms-updater")
+        self.assertTrue(result["update_available"])
 
     def test_lms_core_apt_update_is_scoped_and_non_removing(self):
         run = unittest.mock.Mock(side_effect=[
@@ -132,6 +157,41 @@ class LmsVersionTests(unittest.TestCase):
             "systemctl", "restart", "lyrionmusicserver",
         ])
         self.assertIn("9.1.1-1", result["message"])
+
+    def test_lms_core_uses_cached_native_deb_when_apt_has_no_candidate(self):
+        run = unittest.mock.Mock(side_effect=[
+            CompletedProcess([], 0, "simulated", ""),
+            CompletedProcess([], 0, "installed", ""),
+            CompletedProcess([], 0, "restarted", ""),
+        ])
+        cached = {
+            "path": "/var/lib/squeezeboxserver/cache/updates/lyrionmusicserver_9.1.1_arm.deb",
+            "version": "9.1.1",
+        }
+        with (
+            patch.object(system_update_manager, "_require_root"),
+            patch.object(system_update_manager, "_require_healthy_dpkg"),
+            patch.object(
+                system_update_manager, "_installed_lms_package",
+                return_value=("lyrionmusicserver", "9.1.0"),
+            ),
+            patch.object(
+                system_update_manager, "_apt_simulation",
+                return_value={"lms_package_updates": []},
+            ),
+            patch.object(system_update_manager, "_cached_lms_package", return_value=cached),
+            patch.object(system_update_manager, "_backup_lms_preferences", return_value="/backup/prefs.tar.gz"),
+            patch.object(system_update_manager, "_run", run),
+        ):
+            result = system_update_manager._apply_lms_core_update()
+
+        install_command = run.call_args_list[1].args[0]
+        self.assertIn("--no-remove", install_command)
+        self.assertEqual(install_command[-1], cached["path"])
+        self.assertEqual(run.call_args_list[2].args[0], [
+            "systemctl", "restart", "lyrionmusicserver",
+        ])
+        self.assertEqual(result["installed"], "9.1.1")
 
 
 if __name__ == "__main__":
